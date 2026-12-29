@@ -27,16 +27,20 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, windows-latest]
-        python: ["3.9", "3.10", "3.11", "3.12"]
-        numpy: ["2.0.2", "2.3.5", "2.4.6", "2.5.5"]
-        exclude:
-          # numpy 2.1+ needs py>=3.10; numpy 2.4+ needs py>=3.11
-          - { python: "3.9", numpy: "2.3.5" }
-          - { python: "3.9", numpy: "2.4.6" }
-          - { python: "3.9", numpy: "2.5.5" }
-          - { python: "3.10", numpy: "2.4.6" }
-          - { python: "3.10", numpy: "2.5.5" }
+        # Requires-Python reality (PyPI, checked in the first run):
+        # numpy 2.1+ needs >=3.10, 2.3+ needs >=3.11, 2.5+ needs >=3.12.
+        # One numpy per python = the newest each can take (+ 2.6.0 for 3.12).
+        include:
+          - { os: ubuntu-22.04,   python: "3.9",  numpy: "2.0.2" }
+          - { os: ubuntu-22.04,   python: "3.10", numpy: "2.2.6" }
+          - { os: ubuntu-22.04,   python: "3.11", numpy: "2.4.6" }
+          - { os: ubuntu-22.04,   python: "3.12", numpy: "2.5.5" }
+          - { os: ubuntu-22.04,   python: "3.12", numpy: "2.6.0" }
+          - { os: windows-latest, python: "3.9",  numpy: "2.0.2" }
+          - { os: windows-latest, python: "3.10", numpy: "2.2.6" }
+          - { os: windows-latest, python: "3.11", numpy: "2.4.6" }
+          - { os: windows-latest, python: "3.12", numpy: "2.5.5" }
+          - { os: windows-latest, python: "3.12", numpy: "2.6.0" }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -52,7 +56,10 @@ jobs:
           # the recipe from NUMPY-SSE41-отчёт.md: legacy feature names are
           # redirected to X86_V2 in numpy >= 2.4, only NONE truly drops the
           # mandatory floor (works across the whole 2.x line)
-          pip wheel src/numpy-*.tar.gz \
+          # build deps MUST come as wheels: the Cython sdist build dies on
+          # the windows runners' MSVC 18 cl.exe (C1083 Invalid argument on
+          # the giant Parsing.c) — wheels skip that compiler entirely
+          PIP_ONLY_BINARY=:all: pip wheel src/numpy-*.tar.gz \
             -Csetup-args=-Dcpu-baseline=NONE \
             -Csetup-args=-Dcpu-dispatch="max -xop -fma4" \
             -w dist --no-deps
