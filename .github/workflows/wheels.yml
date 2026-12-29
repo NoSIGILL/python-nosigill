@@ -64,7 +64,7 @@ jobs:
           pip install dist/numpy-*.whl
           python tools/check_baseline.py
 
-      - name: qemu-Penryn smoke (linux: SSE4.1, NO SSE4.2)
+      - name: qemu-Penryn smoke (linux — SSE4.1, no SSE4.2)
         if: runner.os == 'Linux'
         shell: bash
         run: |
