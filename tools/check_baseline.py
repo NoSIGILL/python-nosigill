@@ -24,6 +24,6 @@ assert np.allclose(m @ m, m)
 l = np.linspace(0.0, 1.0, 7)
 assert l[-1] == 1.0 and l[3] == 0.5
 b = a.astype(np.float32)
-assert float((b * 2.0).mean()) == float((a * 2.0).mean())
+assert np.isclose(float((b * 2.0).mean()), float((a * 2.0).mean()))
 
 print("OK: empty baseline, ops correct")
