@@ -50,7 +50,8 @@ jobs:
         if: runner.os == 'Windows'
         uses: ilammy/msvc-dev-cmd@v1
 
-      - name: Build the wheel at the any-x86-64 floor (baseline=NONE)
+      - name: Build the wheel at the any-x86-64 floor (linux)
+        if: runner.os == 'Linux'
         shell: bash
         run: |
           python -m pip install -U pip wheel
@@ -59,23 +60,46 @@ jobs:
           # sdist; with :all: pip ALSO builds the metadata-prep build deps
           # (Cython) from sdist and dies on the runners' MSVC 18 cl.exe
           pip download numpy==${{ matrix.numpy }} --no-binary numpy --no-deps -d src
-          # the recipe from NUMPY-SSE41-отчёт.md: legacy feature names are
+          # build deps MUST come as wheels (see the comment above); the
+          # recipe from NUMPY-SSE41-отчёт.md: legacy feature names are
           # redirected to X86_V2 in numpy >= 2.4, only NONE truly drops the
           # mandatory floor (works across the whole 2.x line)
-          # build deps MUST come as wheels: the Cython sdist build dies on
-          # the windows runners' MSVC 18 cl.exe (C1083 Invalid argument on
-          # the giant Parsing.c) — wheels skip that compiler entirely
           PIP_ONLY_BINARY=:all: pip wheel src/numpy-*.tar.gz \
             -Csetup-args=-Dcpu-baseline=NONE \
             -Csetup-args=-Dcpu-dispatch="max -xop -fma4" \
             -w dist --no-deps
           ls -la dist
 
-      - name: Runtime check (baseline must be empty)
+      - name: Build the wheel at the any-x86-64 floor (windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          python -m pip install -U pip wheel
+          New-Item -ItemType Directory -Force -Path src, dist | Out-Null
+          # pwsh, not bash: under Git-Bash PATH the GNU link.exe from
+          # Git\usr\bin shadows the MSVC linker and meson aborts
+          # ("Found GNU link.exe instead of MSVC link.exe")
+          pip download "numpy==${{ matrix.numpy }}" --no-binary numpy --no-deps -d src
+          $env:PIP_ONLY_BINARY = ':all:'
+          pip wheel (Get-ChildItem src/numpy-*.tar.gz).FullName `
+            -Csetup-args=-Dcpu-baseline=NONE `
+            -Csetup-args='-Dcpu-dispatch=max -xop -fma4' `
+            -w dist --no-deps
+          Get-ChildItem dist
+
+      - name: Runtime check (baseline must be empty — linux)
+        if: runner.os == 'Linux'
         shell: bash
         run: |
           pip install dist/numpy-*.whl
           python tools/check_baseline.py
+
+      - name: Runtime check (baseline must be empty — windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Get-ChildItem dist\*.whl | ForEach-Object { python -m pip install $_.FullName }
+          python tools\check_baseline.py
 
       - name: qemu-Penryn smoke (linux — SSE4.1, no SSE4.2)
         if: runner.os == 'Linux'
