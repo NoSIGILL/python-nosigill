@@ -1,0 +1,141 @@
+name: wheels
+
+# Rebuild numpy (and later more packages) at the plain x86-64 (SSE2) floor:
+# -Dcpu-baseline=NONE puts ALL SIMD into the runtime dispatcher, so the
+# wheels import and run on any x86-64 CPU (numpy >= 2.4 upstream requires
+# x86-64-v2 / SSE4.2 and SIGILLs on Core 2 / K10 era hardware).
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "rolling release tag to publish (default python-wheels-1); empty = artifacts only"
+        required: false
+        default: "python-wheels-1"
+
+env:
+  RELEASE_TAG: ${{ inputs.release_tag || 'python-wheels-1' }}
+
+concurrency:
+  group: wheels-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: numpy ${{ matrix.numpy }} / py${{ matrix.python }} / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-latest]
+        python: ["3.9", "3.10", "3.11", "3.12"]
+        numpy: ["2.0.2", "2.3.5", "2.4.6", "2.5.5"]
+        exclude:
+          # numpy 2.1+ needs py>=3.10; numpy 2.4+ needs py>=3.11
+          - { python: "3.9", numpy: "2.3.5" }
+          - { python: "3.9", numpy: "2.4.6" }
+          - { python: "3.9", numpy: "2.5.5" }
+          - { python: "3.10", numpy: "2.4.6" }
+          - { python: "3.10", numpy: "2.5.5" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Build the wheel at the any-x86-64 floor (baseline=NONE)
+        shell: bash
+        run: |
+          python -m pip install -U pip wheel
+          mkdir -p src dist
+          pip download numpy==${{ matrix.numpy }} --no-binary :all: --no-deps -d src
+          # the recipe from NUMPY-SSE41-отчёт.md: legacy feature names are
+          # redirected to X86_V2 in numpy >= 2.4, only NONE truly drops the
+          # mandatory floor (works across the whole 2.x line)
+          pip wheel src/numpy-*.tar.gz \
+            -Csetup-args=-Dcpu-baseline=NONE \
+            -Csetup-args=-Dcpu-dispatch="max -xop -fma4" \
+            -w dist --no-deps
+          ls -la dist
+
+      - name: Runtime check (baseline must be empty)
+        shell: bash
+        run: |
+          pip install dist/numpy-*.whl
+          python tools/check_baseline.py
+
+      - name: qemu-Penryn smoke (linux: SSE4.1, NO SSE4.2)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          # trixie qemu-user 10.0.13: distro 6.2 (ubuntu-22.04) has its own
+          # crashers on modern binaries (see opencode-nosigill ci-build.sh)
+          mkdir -p q10/root q10/bin
+          curl -sL -m 300 -o q10/qu.deb \
+            "http://deb.debian.org/debian/pool/main/q/qemu/qemu-user_10.0.13+ds-0+deb13u1_amd64.deb" || true
+          u=$(curl -s -m 60 "http://deb.debian.org/debian/pool/main/libu/liburing/" \
+            | grep -oE 'liburing2_[^"]*amd64\.deb' | sort -V | tail -1)
+          [ -n "$u" ] && curl -sL -m 120 -o q10/uring.deb \
+            "http://deb.debian.org/debian/pool/main/libu/liburing/$u" || true
+          [ -s q10/qu.deb ] && dpkg-deb -x q10/qu.deb q10/root
+          [ -s q10/uring.deb ] && dpkg-deb -x q10/uring.deb q10/root
+          QEMU=""
+          if [ -x q10/root/usr/bin/qemu-x86_64 ]; then
+            cp -f q10/root/usr/bin/qemu-x86_64 q10/bin/qemu-x86_64
+            QEMU="$PWD/q10/bin/qemu-x86_64"
+            export LD_LIBRARY_PATH="$PWD/q10/root/usr/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          else
+            sudo apt-get update -qq && sudo apt-get install -y -qq qemu-user
+            QEMU="$(command -v qemu-x86_64)"
+          fi
+          "$QEMU" --version | head -1
+          "$QEMU" -cpu Penryn python tools/penryn_test.py
+
+      - name: Stage wheel artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: wheel-numpy${{ matrix.numpy }}-py${{ matrix.python }}-${{ matrix.os }}
+          path: dist/*.whl
+          if-no-files-found: error
+
+  publish:
+    name: publish rolling release (${{ env.RELEASE_TAG }})
+    needs: build
+    runs-on: ubuntu-latest
+    if: env.RELEASE_TAG != ''
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: wheel-*
+          path: wheels
+          merge-multiple: true
+      - name: Checksums + notes
+        shell: bash
+        run: |
+          cd wheels
+          sha256sum *.whl > SHA256SUMS.txt
+          {
+            echo "**python-nosigill wheels** — numpy, собранный с \`-Dcpu-baseline=NONE\`"
+            echo "(любой x86-64, включая SSE2-only Core 2 / K10; весь SIMD через runtime-dispatch)."
+            echo
+            echo "| файл | для |"
+            echo "|---|---|"
+            for f in *.whl; do echo "| $f | $(basename "$f" | sed -E 's/numpy-([0-9.]+)-cp([0-9]+).*/numpy \1, python cp\2/') |"; done
+            echo
+            echo "Контрольные суммы — \`SHA256SUMS.txt\`. Проверка после установки:"
+            echo "\`python -c \"from numpy._core._multiarray_umath import __cpu_baseline__; print(__cpu_baseline__)\"\` → \`[]\`"
+          } > ../release-notes.md
+          cat ../release-notes.md
+      - name: Publish to the rolling release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --title "$RELEASE_TAG" --notes-file release-notes.md \
+          || gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --title "$RELEASE_TAG" --notes-file release-notes.md
+          gh release upload "$RELEASE_TAG" wheels/* --clobber --repo "$GITHUB_REPOSITORY"
+          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name'
