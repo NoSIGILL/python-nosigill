@@ -46,6 +46,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
+      - name: Activate the MSVC environment (windows — meson must not fall back to MinGW-gcc, whose experimental numpy build segfaults at import)
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
 
       - name: Build the wheel at the any-x86-64 floor (baseline=NONE)
         shell: bash
@@ -99,7 +102,10 @@ jobs:
             QEMU="$(command -v qemu-x86_64)"
           fi
           "$QEMU" --version | head -1
-          "$QEMU" -cpu Penryn python tools/penryn_test.py
+          # qemu-user needs the interpreter's FULL path (PATH search is not
+          # its job) and the setup-python LD_LIBRARY_PATH (kept above)
+          PYBIN="$(command -v python)"
+          "$QEMU" -cpu Penryn "$PYBIN" tools/penryn_test.py
 
       - name: Stage wheel artifact
         uses: actions/upload-artifact@v4
