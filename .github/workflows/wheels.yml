@@ -13,7 +13,7 @@ on:
         default: "python-wheels-1"
 
 env:
-  RELEASE_TAG: ${{ inputs.release_tag || 'python-wheels-1' }}
+  RELEASE_TAG: ${{ inputs.release_tag }}
 
 concurrency:
   group: wheels-${{ github.ref }}
@@ -99,10 +99,10 @@ jobs:
           if-no-files-found: error
 
   publish:
-    name: publish rolling release (${{ env.RELEASE_TAG }})
+    name: publish rolling release (${{ github.event.inputs.release_tag }})
     needs: build
     runs-on: ubuntu-latest
-    if: env.RELEASE_TAG != ''
+    if: github.event.inputs.release_tag != ''
     permissions:
       contents: write
     steps:
